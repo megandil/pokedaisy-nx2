@@ -30,8 +30,20 @@ Keep a copy of your saves.
 2. Put your games in `switch/pokedaisy/DATA/roms/`.
 3. Open it from the Homebrew Menu **started over a game** (full memory), not from the album: 3DS games need it.
 
-3DS games have to be **decrypted** dumps (`.3ds`, `.cci`, `.cxi`). No games, BIOS, firmware or keys are included, and there is no
-help here to get them: use your own legally dumped cartridges.
+No games, BIOS, firmware or keys are included, and there is no help here to get them: use your own legally dumped cartridges.
+
+## Supported formats
+
+| Console | Formats | Inside a `.zip` | Emulator |
+|---|---|:---:|---|
+| Game Boy | `.gb` | ✅ | mGBA |
+| Game Boy Color | `.gbc` | ✅ | mGBA |
+| Game Boy Advance | `.gba` | ✅ | mGBA |
+| Nintendo DS | `.nds` | ✅ | melonDS (default) or DSperate |
+| Nintendo 3DS | `.3ds`, `.cci`, `.cxi` (**decrypted**) | ❌ | Azahar + Kaizhar |
+
+- One game per `.zip`. `.7z` and `.rar` files have to be unpacked first.
+- Not supported: `.cia`, `.3dsx`, compressed 3DS files (`.zcci`, `.zcxi`) and encrypted 3DS dumps.
 
 If something goes wrong, open an issue with `switch/pokedaisy/DATA/host-previous.log`.
 
@@ -100,7 +112,20 @@ GBA no se han probado aún. Guarda una copia de tus partidas.
 2. Pon tus juegos en `switch/pokedaisy/DATA/roms/`.
 3. Ábrelo desde el Homebrew Menu **iniciado sobre un juego** (memoria completa), no desde el álbum.
 
-Los juegos de 3DS tienen que estar **descifrados**. No se incluyen juegos, BIOS, firmware ni claves: usa tus propios cartuchos.
+No se incluyen juegos, BIOS, firmware ni claves: usa copias de tus propios cartuchos.
+
+**Formatos compatibles:**
+
+| Consola | Formatos | Dentro de un `.zip` | Emulador |
+|---|---|:---:|---|
+| Game Boy | `.gb` | ✅ | mGBA |
+| Game Boy Color | `.gbc` | ✅ | mGBA |
+| Game Boy Advance | `.gba` | ✅ | mGBA |
+| Nintendo DS | `.nds` | ✅ | melonDS (por defecto) o DSperate |
+| Nintendo 3DS | `.3ds`, `.cci`, `.cxi` (**descifrados**) | ❌ | Azahar + Kaizhar |
+
+- Un juego por `.zip`. Los `.7z` y `.rar` hay que descomprimirlos antes.
+- No compatibles: `.cia`, `.3dsx`, los 3DS comprimidos (`.zcci`, `.zcxi`) y los 3DS cifrados.
 
 **Fallos:** abre un issue **aquí** con `DATA/host-previous.log`; no se los mandes a los autores originales.
 
