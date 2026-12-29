@@ -1,0 +1,15 @@
+/work/
+*.nro
+*.nds
+*.3ds
+*.cci
+*.cxi
+*.cia
+*.gba
+*.gb
+*.gbc
+*.sav
+*.srm
+*.state*
+*.log
+*.keys
