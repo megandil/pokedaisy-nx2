@@ -18,7 +18,7 @@ Tried on one console, with a couple of games:
 | | |
 |---|---|
 | 3DS (Azahar + Kaizhar) | Runs smoothly, up to 4x resolution, in the game tried |
-| DS (melonDS) | Smooth at 2x resolution. 3x is improved in this version but not confirmed on a console yet |
+| DS (melonDS) | Runs smoothly, up to 3x resolution, in the game tried |
 | DS (DSperate) | Fast, but its widescreen picture can look stretched and show artifacts: use melonDS |
 | Game Boy, GBC, GBA | Included, not tried on a console yet |
 
@@ -103,7 +103,7 @@ Un solo `.nro` para juegos de Game Boy, Game Boy Color, GBA, DS **y 3DS**, con e
 > **Basado en PokeDaisy, de Lidor Itzhari - https://pokedaisy.com**
 
 **Estado:** es una versión temprana, probada en una sola consola y con un par de juegos. 3DS va fluido hasta 4x en el juego probado, y
-DS con melonDS va fluido a 2x. El 3x de DS está mejorado, pero falta confirmarlo en consola. DSperate puede verse estirado. Game Boy y
+DS con melonDS va fluido hasta 3x. DSperate puede verse estirado. Game Boy y
 GBA no se han probado aún. Guarda una copia de tus partidas.
 
 **Instalar:**
