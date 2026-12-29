@@ -78,6 +78,20 @@ index 6d1daf0..c008132 100644
      for (;;) {
          {
              std::unique_lock<std::mutex> l(p.lock);
+diff --git a/docs/manual/3ds-games.md b/docs/manual/3ds-games.md
+index e0a8909..4521e16 100644
+--- a/docs/manual/3ds-games.md
++++ b/docs/manual/3ds-games.md
+@@ -170,7 +170,8 @@ settings) and the game's world is drawn past the top screen's sides to fill your
+ right, in battles too, with nothing stretched.
+ 
+ - **The game's boxes stay in the middle.** Text, battle boxes and menus on the top screen keep their size and their
+-  place in the middle of the screen; only the world around them reaches the edges.
++  place in the middle of the screen; only the world around them reaches the edges, and the frame of a text box that
++  goes from one side to the other.
+ - **On `AZAHAR RF`** (`3DS CORE`) it's that emulator's own widescreen, from version 1.7.2: the same idea, drawn its
+   way, up to twice as wide as the 3DS top screen.
+ - **It's for the top screen on its own:** `ONE SCREEN`, or a device with two displays. With both screens on one display
 diff --git a/docs/notes/games-ds.md b/docs/notes/games-ds.md
 index 354415c..730678c 100644
 --- a/docs/notes/games-ds.md
@@ -91,6 +105,24 @@ index 354415c..730678c 100644
  `pk_nds_dsp_smooth.cpp`, over melonDS's own scene code (`pk_nds_smooth_scene.h`: a change there is both cores'); pk_nds_call's jobs (PC / FLY / the
  bag / TRADE EVOS) run there, not on BananaDS. What a core runs is `DsCore`'s (`runsGameCalls`, `movesClock`...): never gate on `PokeDaisyActivity.dsperate`, which
  is true on BananaDS too. The code helpers (EXP SHARE, LEVEL CAP, ALWAYS CATCH, LOW HP BEEP,
+diff --git a/docs/plans/3ds-expand-battle-zoom.md b/docs/plans/3ds-expand-battle-zoom.md
+index 6f21cae..9b7e1ca 100644
+--- a/docs/plans/3ds-expand-battle-zoom.md
++++ b/docs/plans/3ds-expand-battle-zoom.md
+@@ -24,7 +24,12 @@ moved in clip space by its kind:
+   its size and place in the middle once the app shows the top screen `widen` times wider. A 2D corner on the screen's very
+   edge stays there, so fades and full-screen backdrops still fill the wide screen.
+ 
+-- **A film over the camera** (both cores, `PicaCore::IsFilmOverCamera`): left as it is. Omega Ruby / Alpha Sapphire's
++- **A 2D draw of several quads moves as one** (Azahar, `PicaCore::KindOfDraw`): Omega Ruby / Alpha Sapphire's text box is one
++  draw of five quads that fit together like a pinwheel, so with only the corners on the screen's edge left there each was
++  stretched by another amount and the frame came apart in steps. One that reaches both sides is left as it is (it fills
++  the wide screen); any other is only narrowed. Letters drop out at their first quad. Checked headless (Omega Ruby's
++  opening, `pkwide 1.12 1`): only the box's rows changed.
++- **A film over the camera** (both cores; Azahar: `PicaCore::KindOfDraw`, Azahar RF: `PicaCore::IsFilmOverCamera`): left as it is. Omega Ruby / Alpha Sapphire's
+   weather (ash, sandstorm, rain, fog, sun, clouds) lays 24 or 96 vertices in front of the camera, all at w 44.8, without a
+   depth test, 1.1 times the console's screen and no more. It has perspective, so it was squeezed with the scene and ended
+   before the wide screen's sides. Told by shading its vertices: 6 to 512 of them, no depth test, one w (not 1), and over
 diff --git a/libretro/core_object.cmake b/libretro/core_object.cmake
 index 16998b8..cafe5e9 100644
 --- a/libretro/core_object.cmake
@@ -928,7 +960,7 @@ index d572aef..c69a8fe 100644
      if(pd_ds::perfOn){
        pd_ds::perfRun+=pd_ds::perf_now()-r0;
 diff --git a/linux/main.c b/linux/main.c
-index d018c32..297e27e 100644
+index d018c32..c5379db 100644
 --- a/linux/main.c
 +++ b/linux/main.c
 @@ -625,6 +625,7 @@ static int hudTexW, hudTexH;
@@ -1024,7 +1056,50 @@ index d018c32..297e27e 100644
        for (unsigned y = 0; y < h; y++)
          memcpy(frameCopy + (size_t)y * w, (const uint8_t *)data + (size_t)y * pitch, (size_t)w * 4);
        frameCopyW = (int)w;
-@@ -4799,7 +4839,6 @@ static void draw_screens(void) {
+@@ -4170,6 +4210,42 @@ static SDL_Rect frame_place(int ow, int oh) {
+   return r;
+ }
+ 
++#ifdef __SWITCH2__
++/* The frame at a part step (a DS canvas 576 tall over 1080 lines): nearest made some of a letter's strokes a pixel wider than
++ * others, which read as broken text. As second_copy: first at the next whole step, pixel for pixel, then smoothed down to
++ * size. False: not needed, or no picture to draw it in (nearest, as elsewhere). */
++static SDL_Texture *frameSharpTex;
++static int frameSharpW, frameSharpH;
++static bool frame_copy_even(const SDL_Rect *src, const SDL_FRect *dst) {
++  const int kx = (int)ceilf(dst->w / src->w - 0.001f), ky = (int)ceilf(dst->h / src->h - 0.001f), k = kx > ky ? kx : ky;
++  const int w = src->w * k, h = src->h * k;
++  static bool failed; // said once, and not tried again
++  if (failed || k < 2 || w > 4096 || h > 4096 || (fabsf(dst->w - w) < 0.5f && fabsf(dst->h - h) < 0.5f))
++    return false;
++  if (!frameSharpTex || frameSharpW != w || frameSharpH != h) {
++    if (frameSharpTex)
++      SDL_DestroyTexture(frameSharpTex);
++    frameSharpTex = SDL_RenderTargetSupported(renderer)
++                        ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h) : NULL;
++    frameSharpW = w, frameSharpH = h;
++    if (frameSharpTex) {
++      SDL_SetTextureBlendMode(frameSharpTex, SDL_BLENDMODE_NONE);
++      texture_scale(frameSharpTex, 1);
++    }
++  }
++  SDL_Texture *screen = SDL_GetRenderTarget(renderer);
++  if (!frameSharpTex || SDL_SetRenderTarget(renderer, frameSharpTex)) {
++    fprintf(stderr, "Frame: no even scaling (%s)\n", SDL_GetError());
++    failed = true;
++    return false;
++  }
++  texture_nearest(frameTexture);
++  SDL_RenderCopy(renderer, frameTexture, src, NULL);
++  SDL_SetRenderTarget(renderer, screen);
++  SDL_RenderCopyF(renderer, frameSharpTex, NULL, dst);
++  return true;
++}
++#endif
+ /* The frame below the status bar's strip, at its own aspect. */
+ static SDL_Rect frame_place_below(int ow, int oh, int top) {
+   SDL_Rect r = {0, top, ow, oh - top};
+@@ -4799,7 +4875,6 @@ static void draw_screens(void) {
    if (!frameTexture || frameW <= 0 || frameH <= 0)
      return;
    const float kx = (float)frameRect.w / (float)screensMsg.w, ky = (float)frameRect.h / (float)screensMsg.h;
@@ -1032,7 +1107,7 @@ index d018c32..297e27e 100644
    if (screensMsg.backdrop && frameCopy && frameCopyW == frameW && frameCopyH == frameH) {
      // Averages of the first part's own blocks, drawn large and smooth.
      uint32_t px[BLUR_W * BLUR_H];
-@@ -4809,9 +4848,9 @@ static void draw_screens(void) {
+@@ -4809,9 +4884,9 @@ static void draw_screens(void) {
        for (int bx = 0; bx < BLUR_W; bx++) {
          unsigned r = 0, g = 0, b = 0;
          for (int i = 0; i < 16; i++) { // a 4 x 4 of samples is enough for a block this small
@@ -1044,7 +1119,7 @@ index d018c32..297e27e 100644
            const uint32_t p = frameCopy[(size_t)y * frameW + x];
            r += p >> 16 & 0xFF, g += p >> 8 & 0xFF, b += p & 0xFF;
          }
-@@ -4883,7 +4922,7 @@ static void present_game(const struct pd_menu *menu) {
+@@ -4883,7 +4958,7 @@ static void present_game(const struct pd_menu *menu) {
    // window's own pixels so a grid line is a screen pixel. The HUD and the touch panel go over it unfiltered, as the
    // app's game view keeps its buttons crisp.
    bool filteredFrame = false;
@@ -1053,7 +1128,21 @@ index d018c32..297e27e 100644
        (shaderMsg.filter > 0 || shaderMsg.gbaColors || shaderMsg.unlit) && frameRect.w > 0 && frameRect.h > 0) {
      const size_t need = (size_t)frameRect.w * frameRect.h;
      if (filteredCap < (int)need) {
-@@ -5036,6 +5075,14 @@ static void present_game(const struct pd_menu *menu) {
+@@ -4920,7 +4995,12 @@ static void present_game(const struct pd_menu *menu) {
+   else if (!filteredFrame && frameTexture && frameW > 0) {
+     SDL_Rect src = {0, 0, frameW, frameH};
+     SDL_FRect dst = {(float)frameRect.x, (float)frameRect.y, (float)frameRect.w, (float)frameRect.h};
+-    SDL_RenderCopyF(renderer, frameTexture, &src, &dst);
++#ifdef __SWITCH2__
++    if (!hwOn && frame_copy_even(&src, &dst))
++      ;
++    else
++#endif
++      SDL_RenderCopyF(renderer, frameTexture, &src, &dst);
+   }
+   hudRoom = frameRect;
+   if (hudRoom.y < statusH) {
+@@ -5036,6 +5116,14 @@ static void present_game(const struct pd_menu *menu) {
    render_lcd();
    if (statusScale)
      status_present(&frameRect, statusScale, 0);
@@ -1068,7 +1157,7 @@ index d018c32..297e27e 100644
    speed_chip_present();
    // The core's companion window, after the LCD mask (which is the game's look, not the window's): its own picture over the
    // dimmed game, at the window's pixels.
-@@ -5375,7 +5422,22 @@ static void audio_trim(double gameHz, double paceHz) {
+@@ -5375,7 +5463,22 @@ static void audio_trim(double gameHz, double paceHz) {
      double queued = SDL_GetQueuedAudioSize(audio) / 4.0, target = OUT_RATE * AUDIO_QUEUE_SECONDS;
      double d = (target - queued) / target;
      d = d > 1 ? 1 : d < -1 ? -1 : d;
@@ -1092,7 +1181,7 @@ index d018c32..297e27e 100644
    }
    rateTrim = rate;
  }
-@@ -5702,7 +5764,7 @@ static void perf_frame(uint64_t start, double hz) {
+@@ -5702,7 +5805,7 @@ static void perf_frame(uint64_t start, double hz) {
    if (env < 0)
      env = getenv("POCKET_PERF") != NULL;
  #ifdef PD_SWITCH
@@ -1101,7 +1190,7 @@ index d018c32..297e27e 100644
  #else
    const bool on = env;
  #endif
-@@ -5728,11 +5790,12 @@ static void perf_frame(uint64_t start, double hz) {
+@@ -5728,11 +5831,12 @@ static void perf_frame(uint64_t start, double hz) {
    if (end - windowStart >= 5 * f) {
      const double secs = (double)(end - windowStart) / f;
      fprintf(stderr,
@@ -1116,7 +1205,7 @@ index d018c32..297e27e 100644
      if (rewindWindowMs > 0) {
        fprintf(stderr, "perf: rewind %.2f ms a frame (%d states, %.1f MB, one every %d frames)\n", rewindWindowMs / n,
                rewindCount, rewindBytes / 1048576.0, rewindEvery);
-@@ -6127,6 +6190,10 @@ static const char *core_for(const char *path) {
+@@ -6127,6 +6231,10 @@ static const char *core_for(const char *path) {
  #endif
      return "pokedaisy_ds_libretro" PD_CORE_EXT;
    }
@@ -1127,7 +1216,7 @@ index d018c32..297e27e 100644
  #endif
    return NULL;
  #endif
-@@ -6797,6 +6864,9 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
+@@ -6797,6 +6905,9 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
    panel_follow();
    optionsChanged = false;
    core.set_environment(environment);
@@ -1137,7 +1226,7 @@ index d018c32..297e27e 100644
    core.init();
    core.set_video_refresh(video_refresh);
    core.set_audio_sample(audio_sample);
-@@ -6857,6 +6927,12 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
+@@ -6857,6 +6968,12 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
  
  #ifdef POCKET_VULKAN
    // Azahar's Vulkan core loads the game only once its context exists (its context_reset), so a failure shows here.
@@ -1150,6 +1239,19 @@ index d018c32..297e27e 100644
    if (n3dsVulkan && !hwvk_start()) {
      core.unload_game();
      hwvk_stop();
+@@ -9027,6 +9144,12 @@ static void game_textures_free(void) {
+     frameTexture = NULL;
+   }
+   textureW = textureH = 0;
++#ifdef __SWITCH2__
++  if (frameSharpTex) {
++    SDL_DestroyTexture(frameSharpTex);
++    frameSharpTex = NULL;
++  }
++#endif
+   if (hudTexture) {
+     SDL_DestroyTexture(hudTexture);
+     hudTexture = NULL;
 diff --git a/linux/static_cores.c b/linux/static_cores.c
 index 00014df..f060543 100644
 --- a/linux/static_cores.c
@@ -4142,10 +4244,10 @@ index 0000000..0f92ad3
 + }  // namespace
 diff --git a/third_party/patches/azahar-kaizhar-switch2.patch b/third_party/patches/azahar-kaizhar-switch2.patch
 new file mode 100644
-index 0000000..3ccdce8
+index 0000000..d45bed2
 --- /dev/null
 +++ b/third_party/patches/azahar-kaizhar-switch2.patch
-@@ -0,0 +1,38100 @@
+@@ -0,0 +1,38140 @@
 +diff --git a/CMakeLists.txt b/CMakeLists.txt
 +index 502fafb..fa4430c 100644
 +--- a/CMakeLists.txt
@@ -32657,7 +32759,7 @@ index 0000000..3ccdce8
 ++    shade = vert_position.z;
 + }
 +diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
-+index 910ebc2..db17340 100644
++index 910ebc2..1ed0668 100644
 +--- a/src/video_core/pica/pica_core.cpp
 ++++ b/src/video_core/pica/pica_core.cpp
 +@@ -2,6 +2,9 @@
@@ -32784,18 +32886,19 @@ index 0000000..3ccdce8
 +     MICROPROFILE_SCOPE(GPU_Drawing);
 + 
 +     // Track vertex in the debug recorder.
-+@@ -1052,6 +1082,10 @@ void PicaCore::DrawArrays(bool is_indexed) {
++@@ -1052,6 +1082,11 @@ void PicaCore::DrawArrays(bool is_indexed) {
 +         debug_context->OnEvent(DebugContext::Event::IncomingPrimitiveBatch, nullptr);
 +     }
 + 
-++    // PokeDaisy: EXPAND and BATTLE ZOOM leave a film over the camera as it is (video_core/pk_wide.h).
-++    VideoCore::PkWide::SetFilm(VideoCore::PkWide::Active() && IsFilmOverCamera(is_indexed));
-++    SCOPE_EXIT({ VideoCore::PkWide::SetFilm(false); });
+++    // PokeDaisy: EXPAND and BATTLE ZOOM move some draws as a whole (video_core/pk_wide.h).
+++    VideoCore::PkWide::SetDraw(VideoCore::PkWide::Active() ? KindOfDraw(is_indexed)
+++                                                           : VideoCore::PkWide::Draw::Plain);
+++    SCOPE_EXIT({ VideoCore::PkWide::SetDraw(VideoCore::PkWide::Draw::Plain); });
 ++
 +     const bool accelerate_draw = [this] {
 +         // Geometry shaders cannot be accelerated due to register preservation.
 +         if (regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes) {
-+@@ -1084,7 +1118,28 @@ void PicaCore::DrawArrays(bool is_indexed) {
++@@ -1084,7 +1119,28 @@ void PicaCore::DrawArrays(bool is_indexed) {
 +     }
 + 
 +     // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
@@ -32825,11 +32928,12 @@ index 0000000..3ccdce8
 + 
 +     // Draw emitted triangles.
 +     rasterizer->DrawTriangles();
-+@@ -1094,7 +1149,66 @@ void PicaCore::DrawArrays(bool is_indexed) {
++@@ -1094,7 +1150,79 @@ void PicaCore::DrawArrays(bool is_indexed) {
 +     }
 + }
 + 
-++bool PicaCore::IsFilmOverCamera(bool is_indexed) {
+++VideoCore::PkWide::Draw PicaCore::KindOfDraw(bool is_indexed) {
+++    using VideoCore::PkWide::Draw;
 ++    // Omega Ruby / Alpha Sapphire's weather is 24 or 96 vertices, 1.1 times the screen's size
 ++    constexpr u32 MAX_VERTICES = 512;
 ++    const auto& pipeline = regs.internal.pipeline;
@@ -32841,13 +32945,13 @@ index 0000000..3ccdce8
 ++        !VideoCore::PkWide::IsTopScreen(
 ++            VideoCore::PkWide::ViewportPixels(rasterizer_regs.viewport_size_x),
 ++            VideoCore::PkWide::ViewportPixels(rasterizer_regs.viewport_size_y))) {
-++        return false;
+++        return Draw::Plain;
 ++    }
 ++    const PAddr base_address = pipeline.vertex_attributes.GetPhysicalBaseAddress();
 ++    const auto& index_info = pipeline.index_array;
 ++    const u8* index_address_8 = memory.GetPhysicalPointer(base_address + index_info.offset);
 ++    if (is_indexed && index_address_8 == nullptr) {
-++        return false;
+++        return Draw::Plain;
 ++    }
 ++    const u16* index_address_16 = reinterpret_cast<const u16*>(index_address_8);
 ++    const bool index_u16 = index_info.format != 0;
@@ -32855,6 +32959,9 @@ index 0000000..3ccdce8
 ++    const VertexLoader loader(memory, pipeline);
 ++    ShaderUnit shader_unit;
 ++    shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
+++    constexpr u32 QUAD = 6;     // a flat quad's vertices
+++    constexpr f32 SIDE = 0.999f; // the screen's side, as pk_wide.h's shader has it
+++    bool flat = false;
 ++    f32 distance = 0.f;
 ++    Common::Vec2<f32> low{1.f, 1.f};
 ++    Common::Vec2<f32> high{-1.f, -1.f};
@@ -32869,22 +32976,31 @@ index 0000000..3ccdce8
 ++        AttributeBuffer output;
 ++        shader_unit.WriteOutput(regs.internal.vs, output);
 ++        const OutputVertex shaded{regs.internal.rasterizer, output};
-++        // Flat draws end here at their first vertex, the scene's at their second
+++        // The scene's draws end here at their second vertex, a single flat quad at its first
 ++        const f32 w = shaded.pos.w.ToFloat32();
 ++        if (index == 0) {
 ++            distance = w;
+++            flat = std::abs(w - 1.f) < 0.0001f;
 ++        }
-++        if (!(w > 0.f) || std::abs(w - 1.f) < 0.0001f ||
+++        if (!(w > 0.f) || (flat && count <= QUAD) || (std::abs(w - 1.f) < 0.0001f) != flat ||
 ++            std::abs(w - distance) > 0.001f * distance) {
-++            return false;
+++            return Draw::Plain;
 ++        }
 ++        const f32 x = shaded.pos.x.ToFloat32() / w;
 ++        const f32 y = shaded.pos.y.ToFloat32() / w;
 ++        low = {std::min(low.x, x), std::min(low.y, y)};
 ++        high = {std::max(high.x, x), std::max(high.y, y)};
+++        // Letters: a small first quad away from the sides
+++        if (flat && index == QUAD - 1 && low.y > -SIDE && high.y < SIDE && high.y - low.y < 0.5f) {
+++            return Draw::Plain;
+++        }
+++    }
+++    if (flat) {
+++        return low.y <= -SIDE && high.y >= SIDE ? Draw::Across : Draw::Inside;
 ++    }
 ++    constexpr f32 EDGE = 0.98f;
-++    return low.x <= -EDGE && low.y <= -EDGE && high.x >= EDGE && high.y >= EDGE;
+++    return low.x <= -EDGE && low.y <= -EDGE && high.x >= EDGE && high.y >= EDGE ? Draw::Film
+++                                                                                : Draw::Plain;
 ++}
 ++
 + void PicaCore::LoadVertices(bool is_indexed) {
@@ -32892,7 +33008,7 @@ index 0000000..3ccdce8
 +     // Read and validate vertex information from the loaders
 +     const auto& pipeline = regs.internal.pipeline;
 +     const PAddr base_address = pipeline.vertex_attributes.GetPhysicalBaseAddress();
-+@@ -1122,7 +1236,15 @@ void PicaCore::LoadVertices(bool is_indexed) {
++@@ -1122,7 +1250,15 @@ void PicaCore::LoadVertices(bool is_indexed) {
 +     // Compile the vertex shader for this batch.
 +     ShaderUnit shader_unit;
 +     AttributeBuffer vs_output;
@@ -32908,7 +33024,7 @@ index 0000000..3ccdce8
 + 
 +     // Setup geometry pipeline in case we are using a geometry shader.
 +     geometry_pipeline.Reconfigure();
-+@@ -1182,6 +1304,7 @@ void PicaCore::LoadVertices(bool is_indexed) {
++@@ -1182,6 +1318,7 @@ void PicaCore::LoadVertices(bool is_indexed) {
 + }
 + 
 + PicaCore::RenderPropertiesGuess PicaCore::GuessCmdRenderProperties(PAddr list, u32 size) {
@@ -32917,27 +33033,38 @@ index 0000000..3ccdce8
 +     const u8* head = memory.GetPhysicalPointer(list);
 +     cmd_list.Reset(list, head, size);
 +diff --git a/src/video_core/pica/pica_core.h b/src/video_core/pica/pica_core.h
-+index 62b0495..08b94f1 100644
++index 62b0495..609a7d4 100644
 +--- a/src/video_core/pica/pica_core.h
 ++++ b/src/video_core/pica/pica_core.h
-+@@ -143,6 +143,11 @@ private:
++@@ -16,6 +16,10 @@
++ #include "video_core/pica/shader_setup.h"
++ #include "video_core/pica/shader_unit.h"
++ 
+++namespace VideoCore::PkWide {
+++enum class Draw;
+++}
+++
++ namespace Memory {
++ class MemorySystem;
++ }
++@@ -143,6 +147,11 @@ private:
 + 
 +     void LoadVertices(bool is_indexed);
 + 
-++    /// PokeDaisy (video_core/pk_wide.h): whether the draw about to be carried out is a film the game holds in front of its
-++    /// camera: triangles at one distance from it, over all there is, that cover the whole top screen. Its vertices
-++    /// are shaded here to find out.
-++    bool IsFilmOverCamera(bool is_indexed);
+++    /// PokeDaisy (video_core/pk_wide.h): what the draw about to be carried out is. A film the game holds in front of its
+++    /// camera: triangles at one distance from it, over all there is, that cover the whole top screen. Or a 2D draw of
+++    /// several quads, by whether it reaches both sides of the screen. Its vertices are shaded here to find out.
+++    VideoCore::PkWide::Draw KindOfDraw(bool is_indexed);
 ++
 + public:
 +     union Regs {
 +         static constexpr std::size_t NUM_REGS = 0x732;
 +diff --git a/src/video_core/pk_wide.h b/src/video_core/pk_wide.h
 +new file mode 100644
-+index 0000000..836c081
++index 0000000..e4af555
 +--- /dev/null
 ++++ b/src/video_core/pk_wide.h
-+@@ -0,0 +1,135 @@
++@@ -0,0 +1,150 @@
 ++// PokeDaisy: EXPAND and BATTLE ZOOM for 3DS games (docs/plans/3ds-expand-battle-zoom.md).
 ++//
 ++// The top screen's draws are moved in clip space just before the host clips them, by the draw's kind:
@@ -32952,6 +33079,11 @@ index 0000000..3ccdce8
 ++//
 ++// One 3D draw isn't moved: a film the game holds in front of its camera (Omega Ruby / Alpha Sapphire's ash and sandstorm),
 ++// made to cover the console's screen and no more. Moved with the scene behind it, it ended before the wide screen's sides.
+++//
+++// A 2D draw of several quads is moved as one (PicaCore::KindOfDraw). A text box's frame is five of them that fit together
+++// like a pinwheel, each with another width: with only the corners on the screen's edge left there, each was stretched by
+++// another amount and the frame came apart in steps (Omega Ruby / Alpha Sapphire). One that reaches both sides is left as
+++// it is, so it fills the wide screen; any other keeps its size and place in the middle.
 ++#pragma once
 ++
 ++#include <algorithm>
@@ -32978,11 +33110,19 @@ index 0000000..3ccdce8
 ++    }
 ++};
 ++
+++/// What a draw is, where its vertices have to be looked at to tell.
+++enum class Draw {
+++    Plain,  // each vertex by itself, as above
+++    Film,   // over the camera
+++    Across, // 2D, several quads, from one side of the screen to the other
+++    Inside, // 2D, several quads, not reaching both sides
+++};
+++
 ++namespace Detail {
 ++inline std::atomic<float> widen{1.f};       // the app's: the top screen shown this many times wider than 5:3
 ++inline std::atomic<float> zoom_target{1.f}; // the app's: how far back battles stand (1 = the game's own)
 ++inline std::atomic<float> zoom_shown{1.f};  // eased toward zoom_target each frame (Tick)
-++inline bool film = false; // the draw being carried out is such a film (PicaCore::DrawArrays; the GPU's thread alone)
+++inline Draw draw = Draw::Plain; // the draw being carried out (PicaCore::DrawArrays; the GPU's thread alone)
 ++} // namespace Detail
 ++
 ++/// Whether anything is widened or zoomed now, so a draw onto the top screen is worth a look.
@@ -32990,9 +33130,9 @@ index 0000000..3ccdce8
 ++    return Detail::widen.load(std::memory_order_relaxed) > 1.f || Detail::zoom_shown.load(std::memory_order_relaxed) != 1.f;
 ++}
 ++
-++/// Told of each draw before it's carried out: whether it is a film over the camera (PicaCore::IsFilmOverCamera).
-++inline void SetFilm(bool film) {
-++    Detail::film = film;
+++/// Told of each draw before it's carried out (PicaCore::KindOfDraw).
+++inline void SetDraw(Draw draw) {
+++    Detail::draw = draw;
 ++}
 ++
 ++/// Set from the host (any thread): the top screen's widening (1 = off) and the zoom wanted now (1 = the game's).
@@ -33053,12 +33193,14 @@ index 0000000..3ccdce8
 ++    }
 ++    const float widen = Detail::widen.load(std::memory_order_relaxed);
 ++    const float zoom = Zoom();
-++    if (!Detail::film) {
+++    if (Detail::draw != Draw::Film) {
 ++        s.persp_x = 1.f / zoom;
 ++        s.persp_y = 1.f / (widen * zoom);
 ++    }
-++    s.ortho_y = 1.f / widen;
-++    s.keep_edges = widen > 1.f ? 1.f : 0.f;
+++    if (Detail::draw != Draw::Across) {
+++        s.ortho_y = 1.f / widen;
+++    }
+++    s.keep_edges = widen > 1.f && Detail::draw != Draw::Inside ? 1.f : 0.f;
 ++    return s;
 ++}
 ++
@@ -42350,6 +42492,222 @@ index 0000000..41febb5
 + };
 + 
 + }  // namespace oaknut
+diff --git a/third_party/patches/azahar-pokedaisy.patch b/third_party/patches/azahar-pokedaisy.patch
+index 14013c9..535e72d 100644
+--- a/third_party/patches/azahar-pokedaisy.patch
++++ b/third_party/patches/azahar-pokedaisy.patch
+@@ -368,7 +368,7 @@ index 40f29fe..a530375 100644
+      impl->timing.ScheduleEvent(FRAME_TICKS - cycles_late, impl->vblank_event);
+  }
+ diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
+-index 910ebc2..85ed1f0 100644
++index 910ebc2..7e282aa 100644
+ --- a/src/video_core/pica/pica_core.cpp
+ +++ b/src/video_core/pica/pica_core.cpp
+ @@ -12,6 +12,7 @@
+@@ -379,22 +379,24 @@ index 910ebc2..85ed1f0 100644
+  #include "video_core/rasterizer_interface.h"
+  #include "video_core/shader/shader.h"
+  
+-@@ -1052,6 +1053,10 @@ void PicaCore::DrawArrays(bool is_indexed) {
++@@ -1052,6 +1053,11 @@ void PicaCore::DrawArrays(bool is_indexed) {
+          debug_context->OnEvent(DebugContext::Event::IncomingPrimitiveBatch, nullptr);
+      }
+  
+-+    // PokeDaisy: EXPAND and BATTLE ZOOM leave a film over the camera as it is (video_core/pk_wide.h).
+-+    VideoCore::PkWide::SetFilm(VideoCore::PkWide::Active() && IsFilmOverCamera(is_indexed));
+-+    SCOPE_EXIT({ VideoCore::PkWide::SetFilm(false); });
+++    // PokeDaisy: EXPAND and BATTLE ZOOM move some draws as a whole (video_core/pk_wide.h).
+++    VideoCore::PkWide::SetDraw(VideoCore::PkWide::Active() ? KindOfDraw(is_indexed)
+++                                                           : VideoCore::PkWide::Draw::Plain);
+++    SCOPE_EXIT({ VideoCore::PkWide::SetDraw(VideoCore::PkWide::Draw::Plain); });
+ +
+      const bool accelerate_draw = [this] {
+          // Geometry shaders cannot be accelerated due to register preservation.
+          if (regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes) {
+-@@ -1094,6 +1099,64 @@ void PicaCore::DrawArrays(bool is_indexed) {
++@@ -1094,6 +1100,77 @@ void PicaCore::DrawArrays(bool is_indexed) {
+      }
+  }
+  
+-+bool PicaCore::IsFilmOverCamera(bool is_indexed) {
+++VideoCore::PkWide::Draw PicaCore::KindOfDraw(bool is_indexed) {
+++    using VideoCore::PkWide::Draw;
+ +    // Omega Ruby / Alpha Sapphire's weather is 24 or 96 vertices, 1.1 times the screen's size
+ +    constexpr u32 MAX_VERTICES = 512;
+ +    const auto& pipeline = regs.internal.pipeline;
+@@ -406,13 +408,13 @@ index 910ebc2..85ed1f0 100644
+ +        !VideoCore::PkWide::IsTopScreen(
+ +            VideoCore::PkWide::ViewportPixels(rasterizer_regs.viewport_size_x),
+ +            VideoCore::PkWide::ViewportPixels(rasterizer_regs.viewport_size_y))) {
+-+        return false;
+++        return Draw::Plain;
+ +    }
+ +    const PAddr base_address = pipeline.vertex_attributes.GetPhysicalBaseAddress();
+ +    const auto& index_info = pipeline.index_array;
+ +    const u8* index_address_8 = memory.GetPhysicalPointer(base_address + index_info.offset);
+ +    if (is_indexed && index_address_8 == nullptr) {
+-+        return false;
+++        return Draw::Plain;
+ +    }
+ +    const u16* index_address_16 = reinterpret_cast<const u16*>(index_address_8);
+ +    const bool index_u16 = index_info.format != 0;
+@@ -420,6 +422,9 @@ index 910ebc2..85ed1f0 100644
+ +    const VertexLoader loader(memory, pipeline);
+ +    ShaderUnit shader_unit;
+ +    shader_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
+++    constexpr u32 QUAD = 6;     // a flat quad's vertices
+++    constexpr f32 SIDE = 0.999f; // the screen's side, as pk_wide.h's shader has it
+++    bool flat = false;
+ +    f32 distance = 0.f;
+ +    Common::Vec2<f32> low{1.f, 1.f};
+ +    Common::Vec2<f32> high{-1.f, -1.f};
+@@ -434,49 +439,69 @@ index 910ebc2..85ed1f0 100644
+ +        AttributeBuffer output;
+ +        shader_unit.WriteOutput(regs.internal.vs, output);
+ +        const OutputVertex shaded{regs.internal.rasterizer, output};
+-+        // Flat draws end here at their first vertex, the scene's at their second
+++        // The scene's draws end here at their second vertex, a single flat quad at its first
+ +        const f32 w = shaded.pos.w.ToFloat32();
+ +        if (index == 0) {
+ +            distance = w;
+++            flat = std::abs(w - 1.f) < 0.0001f;
+ +        }
+-+        if (!(w > 0.f) || std::abs(w - 1.f) < 0.0001f ||
+++        if (!(w > 0.f) || (flat && count <= QUAD) || (std::abs(w - 1.f) < 0.0001f) != flat ||
+ +            std::abs(w - distance) > 0.001f * distance) {
+-+            return false;
+++            return Draw::Plain;
+ +        }
+ +        const f32 x = shaded.pos.x.ToFloat32() / w;
+ +        const f32 y = shaded.pos.y.ToFloat32() / w;
+ +        low = {std::min(low.x, x), std::min(low.y, y)};
+ +        high = {std::max(high.x, x), std::max(high.y, y)};
+++        // Letters: a small first quad away from the sides
+++        if (flat && index == QUAD - 1 && low.y > -SIDE && high.y < SIDE && high.y - low.y < 0.5f) {
+++            return Draw::Plain;
+++        }
+++    }
+++    if (flat) {
+++        return low.y <= -SIDE && high.y >= SIDE ? Draw::Across : Draw::Inside;
+ +    }
+ +    constexpr f32 EDGE = 0.98f;
+-+    return low.x <= -EDGE && low.y <= -EDGE && high.x >= EDGE && high.y >= EDGE;
+++    return low.x <= -EDGE && low.y <= -EDGE && high.x >= EDGE && high.y >= EDGE ? Draw::Film
+++                                                                                : Draw::Plain;
+ +}
+ +
+  void PicaCore::LoadVertices(bool is_indexed) {
+      // Read and validate vertex information from the loaders
+      const auto& pipeline = regs.internal.pipeline;
+ diff --git a/src/video_core/pica/pica_core.h b/src/video_core/pica/pica_core.h
+-index 62b0495..08b94f1 100644
++index 62b0495..609a7d4 100644
+ --- a/src/video_core/pica/pica_core.h
+ +++ b/src/video_core/pica/pica_core.h
+-@@ -143,6 +143,11 @@ private:
++@@ -16,6 +16,10 @@
++ #include "video_core/pica/shader_setup.h"
++ #include "video_core/pica/shader_unit.h"
++ 
+++namespace VideoCore::PkWide {
+++enum class Draw;
+++}
+++
++ namespace Memory {
++ class MemorySystem;
++ }
++@@ -143,6 +147,11 @@ private:
+  
+      void LoadVertices(bool is_indexed);
+  
+-+    /// PokeDaisy (video_core/pk_wide.h): whether the draw about to be carried out is a film the game holds in front of its
+-+    /// camera: triangles at one distance from it, over all there is, that cover the whole top screen. Its vertices
+-+    /// are shaded here to find out.
+-+    bool IsFilmOverCamera(bool is_indexed);
+++    /// PokeDaisy (video_core/pk_wide.h): what the draw about to be carried out is. A film the game holds in front of its
+++    /// camera: triangles at one distance from it, over all there is, that cover the whole top screen. Or a 2D draw of
+++    /// several quads, by whether it reaches both sides of the screen. Its vertices are shaded here to find out.
+++    VideoCore::PkWide::Draw KindOfDraw(bool is_indexed);
+ +
+  public:
+      union Regs {
+          static constexpr std::size_t NUM_REGS = 0x732;
+ diff --git a/src/video_core/pk_wide.h b/src/video_core/pk_wide.h
+ new file mode 100644
+-index 0000000..836c081
++index 0000000..e4af555
+ --- /dev/null
+ +++ b/src/video_core/pk_wide.h
+-@@ -0,0 +1,135 @@
++@@ -0,0 +1,150 @@
+ +// PokeDaisy: EXPAND and BATTLE ZOOM for 3DS games (docs/plans/3ds-expand-battle-zoom.md).
+ +//
+ +// The top screen's draws are moved in clip space just before the host clips them, by the draw's kind:
+@@ -491,6 +516,11 @@ index 0000000..836c081
+ +//
+ +// One 3D draw isn't moved: a film the game holds in front of its camera (Omega Ruby / Alpha Sapphire's ash and sandstorm),
+ +// made to cover the console's screen and no more. Moved with the scene behind it, it ended before the wide screen's sides.
+++//
+++// A 2D draw of several quads is moved as one (PicaCore::KindOfDraw). A text box's frame is five of them that fit together
+++// like a pinwheel, each with another width: with only the corners on the screen's edge left there, each was stretched by
+++// another amount and the frame came apart in steps (Omega Ruby / Alpha Sapphire). One that reaches both sides is left as
+++// it is, so it fills the wide screen; any other keeps its size and place in the middle.
+ +#pragma once
+ +
+ +#include <algorithm>
+@@ -517,11 +547,19 @@ index 0000000..836c081
+ +    }
+ +};
+ +
+++/// What a draw is, where its vertices have to be looked at to tell.
+++enum class Draw {
+++    Plain,  // each vertex by itself, as above
+++    Film,   // over the camera
+++    Across, // 2D, several quads, from one side of the screen to the other
+++    Inside, // 2D, several quads, not reaching both sides
+++};
+++
+ +namespace Detail {
+ +inline std::atomic<float> widen{1.f};       // the app's: the top screen shown this many times wider than 5:3
+ +inline std::atomic<float> zoom_target{1.f}; // the app's: how far back battles stand (1 = the game's own)
+ +inline std::atomic<float> zoom_shown{1.f};  // eased toward zoom_target each frame (Tick)
+-+inline bool film = false; // the draw being carried out is such a film (PicaCore::DrawArrays; the GPU's thread alone)
+++inline Draw draw = Draw::Plain; // the draw being carried out (PicaCore::DrawArrays; the GPU's thread alone)
+ +} // namespace Detail
+ +
+ +/// Whether anything is widened or zoomed now, so a draw onto the top screen is worth a look.
+@@ -529,9 +567,9 @@ index 0000000..836c081
+ +    return Detail::widen.load(std::memory_order_relaxed) > 1.f || Detail::zoom_shown.load(std::memory_order_relaxed) != 1.f;
+ +}
+ +
+-+/// Told of each draw before it's carried out: whether it is a film over the camera (PicaCore::IsFilmOverCamera).
+-+inline void SetFilm(bool film) {
+-+    Detail::film = film;
+++/// Told of each draw before it's carried out (PicaCore::KindOfDraw).
+++inline void SetDraw(Draw draw) {
+++    Detail::draw = draw;
+ +}
+ +
+ +/// Set from the host (any thread): the top screen's widening (1 = off) and the zoom wanted now (1 = the game's).
+@@ -592,12 +630,14 @@ index 0000000..836c081
+ +    }
+ +    const float widen = Detail::widen.load(std::memory_order_relaxed);
+ +    const float zoom = Zoom();
+-+    if (!Detail::film) {
+++    if (Detail::draw != Draw::Film) {
+ +        s.persp_x = 1.f / zoom;
+ +        s.persp_y = 1.f / (widen * zoom);
+ +    }
+-+    s.ortho_y = 1.f / widen;
+-+    s.keep_edges = widen > 1.f ? 1.f : 0.f;
+++    if (Detail::draw != Draw::Across) {
+++        s.ortho_y = 1.f / widen;
+++    }
+++    s.keep_edges = widen > 1.f && Detail::draw != Draw::Inside ? 1.f : 0.f;
+ +    return s;
+ +}
+ +
 diff --git a/third_party/patches/azahar-switch2.patch b/third_party/patches/azahar-switch2.patch
 new file mode 100644
 index 0000000..2d9ff87

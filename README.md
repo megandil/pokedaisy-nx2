@@ -11,7 +11,7 @@ PokeDaisy's companion.
 This is a fan-made, modified version. It isn't made or supported by PokeDaisy's author or by the authors of the projects below:
 please report its problems **here**, not to them.
 
-## State: early (0.1.0)
+## State: early (0.1.1)
 
 Tried on one console, with a couple of games:
 
